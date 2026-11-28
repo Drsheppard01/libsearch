@@ -43,43 +43,32 @@ if [ ! -s libraries.txt ]; then
 fi
 
 distro=$(detect_distro)
-su_cmd=$(get_su) || {
-	printf "Error: root privileges (sudo/doas) required to install missing tools\n" >&2
-	exit 1
-}
+su_cmd=$(get_su) || su_cmd=""
 
-printf "Detected distro family: %s\n\n" "$distro"
-
-# 1. Подготовка и проверка утилит (один раз до цикла)
 case "$distro" in
 	fedora)
 		command -v dnf >/dev/null 2>&1 || { printf "Error: dnf not found\n" >&2; exit 1; }
-		printf "=== DNF (Fedora/RHEL) ===\n"
 		;;
 	debian)
 		if ! command -v apt-file >/dev/null 2>&1; then
-			printf "Installing apt-file...\n"
-			$su_cmd apt update && $su_cmd apt install -y apt-file && $su_cmd apt-file update || exit 1
+			[ -n "$su_cmd" ] || { printf "Error: apt-file missing and no sudo/doas found\n" >&2; exit 1; }
+			$su_cmd apt-get update >&2 && $su_cmd apt-get install -y apt-file >&2 && $su_cmd apt-file update >&2 || exit 1
 		fi
-		printf "=== APT-FILE (Debian/Ubuntu) ===\n"
 		;;
 	arch)
 		if ! command -v pkgfile >/dev/null 2>&1; then
-			printf "Installing pkgfile...\n"
-			$su_cmd pacman -S --noconfirm pkgfile && $su_cmd pkgfile --update || exit 1
+			[ -n "$su_cmd" ] || { printf "Error: pkgfile missing and no sudo/doas found\n" >&2; exit 1; }
+			$su_cmd pacman -S --noconfirm pkgfile >&2 && $su_cmd pkgfile --update >&2 || exit 1
 		fi
-		printf "=== PKGFILE (Arch Linux) ===\n"
 		;;
 	alpine|chimera)
 		command -v apk >/dev/null 2>&1 || { printf "Error: apk not found\n" >&2; exit 1; }
-		printf "=== APK (Alpine/Chimera) ===\n"
 		;;
 	void)
 		if ! command -v xlocate >/dev/null 2>&1; then
-			printf "Installing xtools (for xlocate)...\n"
-			$su_cmd xbps-install -Sy xtools && xlocate -S || exit 1
+			[ -n "$su_cmd" ] || { printf "Error: xlocate missing and no sudo/doas found\n" >&2; exit 1; }
+			$su_cmd xbps-install -Sy xtools >&2 && xlocate -S >&2 || exit 1
 		fi
-		printf "=== XLOCATE (Void Linux) ===\n"
 		;;
 	*)
 		printf "Error: Unsupported distro: %s\n" "$distro" >&2
@@ -87,19 +76,30 @@ case "$distro" in
 		;;
 esac
 
-# 2. Построчный поиск по libraries.txt
-while IFS= read -r lib || [ -n "$lib" ]; do
-	# Пропускаем пустые строки и комментарии
-	case "$lib" in
-		""|\#*) continue ;;
-	esac
+search_libs() {
+	while IFS= read -r lib || [ -n "$lib" ]; do
+		case "$lib" in
+			""|\#*) continue ;;
+		esac
 
-	printf "\n--- Searching for: %s ---\n" "$lib"
-	case "$distro" in
-		fedora)         dnf provides "*/$lib" ;;
-		debian)         apt-file search "$lib" ;;
-		arch)           pkgfile "$lib" ;;
-		alpine|chimera) apk search --no-cache "so:$lib" ;;
-		void)           xlocate "$lib" ;;
-	esac
-done < libraries.txt
+		case "$distro" in
+			fedora)
+				dnf -q repoquery --whatprovides "*/lib*/$lib" --qf "%{name}" 2>/dev/null
+				;;
+			debian)
+				apt-file search "/$lib" 2>/dev/null | awk -F': ' '$2 ~ /(^|\/)(lib|lib32|lib64|libx32)\// {print $1}'
+				;;
+			arch)
+				pkgfile -r ".*/(lib|lib32)/$lib$" 2>/dev/null
+				;;
+			alpine|chimera)
+				apk search -x --no-cache -q --providers "so:$lib" 2>/dev/null | sed 's/-[0-9].*//'
+				;;
+			void)
+				xlocate "/$lib$" 2>/dev/null | awk -F'\t' '$2 ~ /(^|\/)(lib|lib32|lib64)\// {sub(/-[^-]+$/, "", $1); print $1}'
+				;;
+		esac
+	done < libraries.txt
+}
+
+search_libs | sort -u
