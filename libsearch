@@ -6,20 +6,24 @@
 detect_distro() {
 	if [ -f /etc/os-release ]; then
 		. /etc/os-release
-		if [ -n "$ID" ]; then
-			echo "$ID"
-		elif [ -n "$ID_LIKE" ]; then
-			echo "$ID_LIKE" | cut -d' ' -f1
-		else
-			echo "Distro undetected"
-		fi
+		case "${ID:-} ${ID_LIKE:-}" in
+			*fedora*|*rhel*|*centos*) echo "fedora" ;;
+			*debian*|*ubuntu*)        echo "debian" ;;
+			*arch*)                   echo "arch" ;;
+			*alpine*)                 echo "alpine" ;;
+			*chimera*)                echo "chimera" ;;
+			*void*)                   echo "void" ;;
+			*)                        echo "${ID:-unknown}" ;;
+		esac
 	else
-		echo "Distro undetected"
+		echo "unknown"
 	fi
 }
 
 get_su() {
-	if command -v sudo >/dev/null 2>&1; then
+	if [ "$(id -u)" -eq 0 ]; then
+		echo ""
+	elif command -v sudo >/dev/null 2>&1; then
 		echo "sudo"
 	elif command -v doas >/dev/null 2>&1; then
 		echo "doas"
@@ -33,122 +37,69 @@ if [ ! -f libraries.txt ]; then
 	exit 1
 fi
 
-libraries=$(cat libraries.txt)
-
-if [ -z "$libraries" ]; then
+if [ ! -s libraries.txt ]; then
 	printf "Error: libraries.txt is empty\n" >&2
 	exit 1
 fi
 
 distro=$(detect_distro)
-su_cmd=$(get_su) || su_cmd=""
+su_cmd=$(get_su) || {
+	printf "Error: root privileges (sudo/doas) required to install missing tools\n" >&2
+	exit 1
+}
 
-printf "Detected distro: %s\n\n" "$distro"
+printf "Detected distro family: %s\n\n" "$distro"
 
+# 1. Подготовка и проверка утилит (один раз до цикла)
 case "$distro" in
-	fedora|rhel|centos)
-		if ! command -v dnf >/dev/null 2>&1; then
-			printf "=== DNF (Fedora/RHEL) ===\n"
-			printf "dnf is required. Install it with:\n"
-			if [ -n "$su_cmd" ]; then
-				printf "  %s dnf install dnf-plugins-core\n\n" "$su_cmd"
-				if ! $su_cmd dnf install -y dnf-plugins-core; then
-					printf "Error: Failed to install dnf-plugins-core\n" >&2
-					exit 1
-				fi
-			else
-				printf "  sudo dnf install dnf-plugins-core\n"
-				printf "  or\n"
-				printf "  doas dnf install dnf-plugins-core\n\n"
-				exit 1
-			fi
-		fi
+	fedora)
+		command -v dnf >/dev/null 2>&1 || { printf "Error: dnf not found\n" >&2; exit 1; }
 		printf "=== DNF (Fedora/RHEL) ===\n"
-		dnf provides "$libraries"
 		;;
-
-	debian|ubuntu)
+	debian)
 		if ! command -v apt-file >/dev/null 2>&1; then
-			printf "=== APT-FILE (Debian/Ubuntu) ===\n"
-			printf "apt-file is required. Install it with:\n"
-			if [ -n "$su_cmd" ]; then
-				printf "  %s apt update && %s apt install -y apt-file && %s apt-file update\n\n" "$su_cmd" "$su_cmd" "$su_cmd"
-				if ! $su_cmd apt update; then
-					printf "Error: Failed to update package list\n" >&2
-					exit 1
-				fi
-				if ! $su_cmd apt install -y apt-file; then
-					printf "Error: Failed to install apt-file\n" >&2
-					exit 1
-				fi
-				if ! $su_cmd apt-file update; then
-					printf "Error: Failed to update apt-file database\n" >&2
-					exit 1
-				fi
-			else
-				printf "  sudo apt update && sudo apt install -y apt-file && sudo apt-file update\n"
-				printf "  or\n"
-				printf "  doas apt update && doas apt install -y apt-file && doas apt-file update\n\n"
-				exit 1
-			fi
+			printf "Installing apt-file...\n"
+			$su_cmd apt update && $su_cmd apt install -y apt-file && $su_cmd apt-file update || exit 1
 		fi
 		printf "=== APT-FILE (Debian/Ubuntu) ===\n"
-		apt-file search "$libraries"
 		;;
-
 	arch)
 		if ! command -v pkgfile >/dev/null 2>&1; then
-			printf "=== PKGFILE (Arch Linux) ===\n"
-			printf "pkgfile is required. Install it with:\n"
-			if [ -n "$su_cmd" ]; then
-				printf "  %s pacman -S --noconfirm pkgfile && %s pkgfile --update\n\n" "$su_cmd" "$su_cmd"
-				if ! $su_cmd pacman -S --noconfirm pkgfile; then
-					printf "Error: Failed to install pkgfile\n" >&2
-					exit 1
-				fi
-				if ! $su_cmd pkgfile --update; then
-					printf "Error: Failed to update pkgfile database\n" >&2
-					exit 1
-				fi
-			else
-				printf "  sudo pacman -S --noconfirm pkgfile && sudo pkgfile --update\n"
-				printf "  or\n"
-				printf "  doas pacman -S --noconfirm pkgfile && doas pkgfile --update\n\n"
-				exit 1
-			fi
+			printf "Installing pkgfile...\n"
+			$su_cmd pacman -S --noconfirm pkgfile && $su_cmd pkgfile --update || exit 1
 		fi
 		printf "=== PKGFILE (Arch Linux) ===\n"
-		pkgfile "$libraries"
 		;;
-
-	alpine|chimeraos)
-		if ! command -v apk >/dev/null 2>&1; then
-			printf "=== APK (Alpine Linux) ===\n"
-			printf "Error: apk is not available on this system\n\n"
-			exit 1
-		fi
-		printf "=== APK (Alpine Linux) ===\n"
-		apk search --no-cache "$libraries"
+	alpine|chimera)
+		command -v apk >/dev/null 2>&1 || { printf "Error: apk not found\n" >&2; exit 1; }
+		printf "=== APK (Alpine/Chimera) ===\n"
 		;;
-
 	void)
-		if ! command -v xbps-query >/dev/null 2>&1; then
-			printf "=== XBPS (Void Linux) ===\n"
-			printf "Error: xbps-query is not available on this system\n\n"
-			exit 1
+		if ! command -v xlocate >/dev/null 2>&1; then
+			printf "Installing xtools (for xlocate)...\n"
+			$su_cmd xbps-install -Sy xtools && xlocate -S || exit 1
 		fi
-		printf "=== XBPS (Void Linux) ===\n"
-		xbps-query -Rs "$libraries"
+		printf "=== XLOCATE (Void Linux) ===\n"
 		;;
-
 	*)
-		printf "Error: Unknown or unsupported distro: %s\n\n" "$distro" >&2
-		printf "Supported tools:\n"
-		printf "  - DNF for Fedora, Centos-like\n"
-		printf "  - APT-FILE for Ubuntu, Debian-like\n"
-		printf "  - PKGFILE for Arch-like\n"
-		printf "  - APK for Alpine and Chimera\n"
-		printf "  - XBPS for Void-like\n"
+		printf "Error: Unsupported distro: %s\n" "$distro" >&2
 		exit 1
 		;;
 esac
+
+# 2. Построчный поиск по libraries.txt
+while IFS= read -r lib || [ -n "$lib" ]; do
+	# Пропускаем пустые строки и комментарии
+	case "$lib" in
+		""|\#*) continue ;;
+	esac
+
+	printf "\n--- Searching for: %s ---\n" "$lib"
+	case "$distro" in
+		fedora)         dnf provides "*/$lib" ;;
+		debian)         apt-file search "$lib" ;;
+		arch)           pkgfile "$lib" ;;
+		alpine|chimera) apk search --no-cache "so:$lib" ;;
+		void)           xlocate "$lib" ;;
+	esac
+done < libraries.txt
